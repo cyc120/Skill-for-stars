@@ -44,39 +44,36 @@ class Observer(InputModel):
         return value
 
 
+def utc_instant(value: datetime, zone: ZoneInfo) -> datetime:
+    """Interpret an unlabelled clock reading at the observer's location."""
+    if value.utcoffset() is None:
+        value = value.replace(tzinfo=zone)
+    return value.astimezone(timezone.utc)
+
+
 class TimeRange(InputModel):
     start: datetime
     end: datetime
 
     @model_validator(mode="after")
     def end_must_follow_start(self) -> "TimeRange":
-        if self.end <= self.start:
+        start, end = self.start, self.end
+        if (start.utcoffset() is None) != (end.utcoffset() is None):
+            raise ValueError("start and end must both include a UTC offset or both omit it")
+        if start.utcoffset() is not None:
+            # Python ignores fold when two datetimes share the same tzinfo.
+            # During a fall-back the second 01:15 may follow the first 01:45.
+            start = start.astimezone(timezone.utc)
+            end = end.astimezone(timezone.utc)
+        if end <= start:
             raise ValueError("end must be later than start")
         return self
 
 
 def require_non_empty_utc_range(time_range: TimeRange, observer: Observer) -> None:
-    """Reject a local window that is empty once resolved to real instants.
-
-    ``TimeRange.end_must_follow_start`` compares the wall-clock fields, which is
-    not the order the sampler uses. On a spring-forward night a local window such
-    as 02:30-03:00 names an hour that never happens and runs backwards in UTC, so
-    the sample grid would come out empty and every downstream command would fail
-    with an unhelpful error. Resolving both ends through the observer's zone and
-    comparing the instants catches that here, where it is still input validation.
-    """
+    """Check local times against the actual sampling instants across DST gaps."""
     zone = ZoneInfo(observer.timezone)
-    start = (
-        time_range.start
-        if time_range.start.tzinfo is not None
-        else time_range.start.replace(tzinfo=zone)
-    )
-    end = (
-        time_range.end
-        if time_range.end.tzinfo is not None
-        else time_range.end.replace(tzinfo=zone)
-    )
-    if end.astimezone(timezone.utc) <= start.astimezone(timezone.utc):
+    if utc_instant(time_range.end, zone) <= utc_instant(time_range.start, zone):
         raise ValueError(
             "time_range must span a non-empty interval in real time: "
             f"{time_range.start.isoformat()} to {time_range.end.isoformat()} is empty "
@@ -649,6 +646,11 @@ class ExternalSource(InputModel):
 class ObservingConditionsRequest(InputModel):
     observer: Observer
     time_range: TimeRange
+
+    @model_validator(mode="after")
+    def check_time_range(self) -> "ObservingConditionsRequest":
+        require_non_empty_utc_range(self.time_range, self.observer)
+        return self
 
 
 class WeatherSample(InputModel):

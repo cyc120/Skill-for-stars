@@ -23,6 +23,7 @@ from starskill.schemas import (
     ObservationTask,
     ResolvedAstronomicalTarget,
     ResolvedTarget,
+    utc_instant,
 )
 
 
@@ -67,20 +68,9 @@ def build_time_grid(
         raise ValueError("interval_minutes must be greater than zero")
 
     local_zone = ZoneInfo(timezone_name)
-    local_start = (
-        start.replace(tzinfo=local_zone)
-        if start.tzinfo is None
-        else start.astimezone(local_zone)
-    )
-    local_end = (
-        end.replace(tzinfo=local_zone)
-        if end.tzinfo is None
-        else end.astimezone(local_zone)
-    )
     step = timedelta(minutes=interval_minutes)
-
-    start_utc = local_start.astimezone(timezone.utc)
-    end_utc = local_end.astimezone(timezone.utc)
+    start_utc = utc_instant(start, local_zone)
+    end_utc = utc_instant(end, local_zone)
     # Compare the instants, not the wall-clock fields: two aware datetimes sharing
     # one tzinfo object compare by their local fields, which is the order a DST gap
     # can invert. A wall-clock guard over a UTC loop would accept a range and then

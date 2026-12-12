@@ -1,5 +1,6 @@
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
@@ -70,6 +71,47 @@ def test_observation_task_accepts_a_window_that_spans_a_dst_gap(valid_payload: d
     task = ObservationTask.model_validate(payload)
 
     assert task.time_range.end > task.time_range.start
+
+
+def test_conditions_request_rejects_a_window_a_dst_gap_empties(valid_payload: dict) -> None:
+    payload = dst_emptied_payload(valid_payload)
+    with pytest.raises(ValidationError, match="non-empty interval in real time"):
+        ObservingConditionsRequest(
+            observer=payload["observer"], time_range=payload["time_range"]
+        )
+
+
+def test_time_range_uses_real_time_across_a_repeated_hour(valid_payload: dict) -> None:
+    from starskill.ephemeris_calculator import build_time_grid
+
+    zone = ZoneInfo("America/New_York")
+    valid_payload["observer"]["timezone"] = zone.key
+    start = datetime(2026, 11, 1, 1, 45, tzinfo=zone, fold=0)
+    end = datetime(2026, 11, 1, 1, 15, tzinfo=zone, fold=1)
+    valid_payload["time_range"] = {"start": start, "end": end}
+
+    task = ObservationTask.model_validate(valid_payload)
+    grid = build_time_grid(
+        start=task.time_range.start,
+        end=task.time_range.end,
+        timezone_name=task.observer.timezone,
+        interval_minutes=15,
+    )
+    assert [point.utc for point in grid] == [
+        start.astimezone(timezone.utc) + timedelta(minutes=i) for i in (0, 15, 30)
+    ]
+    assert [point.local.fold for point in grid] == [0, 1, 1]
+
+    valid_payload["time_range"] = {"start": end, "end": start}
+    with pytest.raises(ValidationError, match="end"):
+        ObservationTask.model_validate(valid_payload)
+
+
+@pytest.mark.parametrize("aware_endpoint", ["start", "end"])
+def test_mixed_offsets_are_validation_errors(valid_payload: dict, aware_endpoint: str) -> None:
+    valid_payload["time_range"][aware_endpoint] += "+08:00"
+    with pytest.raises(ValidationError, match="offset"):
+        ObservationTask.model_validate(valid_payload)
 
 
 def test_relationship_tasks_reject_a_window_a_dst_gap_empties(valid_payload: dict) -> None:
